@@ -1,0 +1,24 @@
+model:
+  name: LGAI-EXAONE/EXAONE-4.5-33B
+  dtype: bfloat16
+quantization:
+  weight_bits: 4
+  activation_bits: 16
+  weight_scheme: symmetric_per_output_channel_rtn
+rotation:
+  initialization: hadamard
+  parameterization: cayley_orthogonal
+  residual_ranks: [0, 8, 16, 32]
+  default_residual_rank: 32
+calibration:
+  dataset: wikitext2
+  nsamples: 128
+  sequence_length: 2048
+  epochs: 15
+  learning_rate: 0.005
+export:
+  format_version: 1
+  quant_method: respinquant
+  tensor_parallel_size: 1
+  target_projections: [qkv_proj, o_proj, gate_up_proj, down_proj]
+
