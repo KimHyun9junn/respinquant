@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 
 import torch
@@ -90,12 +91,24 @@ def _validate_llama(model: nn.Module) -> tuple[nn.Module, int]:
         raise ValueError("This baseline supports only Transformers LLaMA pre-norm models.")
     if not hasattr(model, "model") or not hasattr(model.model, "layers"):
         raise ValueError("Expected a LlamaForCausalLM-compatible model layout.")
-    if getattr(model.config, "tie_word_embeddings", False):
-        raise ValueError("Tied embedding/lm-head weights are not supported by this reparameterization.")
     hidden_size = model.config.hidden_size
     if not hasattr(model.model, "embed_tokens") or not hasattr(model, "lm_head"):
         raise ValueError("Expected LLaMA embedding and lm_head modules.")
     return model.model, hidden_size
+
+
+@torch.no_grad()
+def _untie_lm_head_for_basis_fusion(model: nn.Module, backbone: nn.Module) -> None:
+    """Separate tied input/output weights before their distinct offline fusions.
+
+    The embedding and lm-head start from identical values in tied LLaMA
+    checkpoints, but receive different basis/norm fusions.  Sharing their
+    parameter after that point would overwrite one of the two transforms.
+    """
+    if model.lm_head.weight.data_ptr() == backbone.embed_tokens.weight.data_ptr():
+        model.lm_head = copy.deepcopy(model.lm_head)
+    if hasattr(model, "config"):
+        model.config.tie_word_embeddings = False
 
 
 @torch.no_grad()
@@ -114,6 +127,7 @@ def transform_llama_for_respinquant(
     backbone, hidden_size = _validate_llama(model)
     if not 0 <= rank <= hidden_size:
         raise ValueError(f"rank must be in [0, {hidden_size}], got {rank}.")
+    _untie_lm_head_for_basis_fusion(model, backbone)
     embed_weight = backbone.embed_tokens.weight
     device, dtype = embed_weight.device, embed_weight.dtype
     if basis_factory is None:

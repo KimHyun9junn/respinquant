@@ -53,7 +53,11 @@ class LearnableOrthogonalRotation(nn.Module):
         base = initial if initial is not None else common_orthogonal_initializer(dim)
         if base.shape != (dim, dim):
             raise ValueError(f"Expected initial rotation {(dim, dim)}, got {tuple(base.shape)}.")
-        linear = nn.Linear(dim, dim, bias=False, dtype=base.dtype)
+        # Cayley retraction requires stable linear algebra that is unavailable
+        # for CPU BF16.  Keep the trainable manifold in FP32 even when the
+        # checkpoint's activations and weights are BF16.
+        base = base.to(dtype=torch.float32)
+        linear = nn.Linear(dim, dim, bias=False, device=base.device, dtype=base.dtype)
         linear.weight.data.copy_(base)
         self.linear = nn.utils.parametrizations.orthogonal(
             linear, orthogonal_map="cayley", use_trivialization=False
@@ -63,5 +67,4 @@ class LearnableOrthogonalRotation(nn.Module):
         return self.linear.weight
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return x @ self.matrix()
-
+        return x @ self.matrix().to(device=x.device, dtype=x.dtype)

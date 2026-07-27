@@ -6,11 +6,16 @@ import copy
 from dataclasses import dataclass
 
 import torch
-import torch.nn.functional as functional
 from torch import nn
 from torch.func import functional_call
+from torch.nn import functional
 
 from .rotations import LearnableOrthogonalRotation, common_orthogonal_initializer
+
+
+def _basis_like(basis: LearnableOrthogonalRotation, reference: torch.Tensor) -> torch.Tensor:
+    """Evaluate FP32 rotation parameters in the surrounding model's dtype."""
+    return basis.matrix().to(device=reference.device, dtype=reference.dtype)
 
 
 def _unit_rms_norm(x: torch.Tensor, epsilon: float) -> torch.Tensor:
@@ -41,7 +46,8 @@ class _RotatedEmbedding(nn.Module):
         self.embedding, self.basis = embedding, basis
 
     def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
-        return self.embedding(input_ids) @ self.basis.matrix().T
+        embeddings = self.embedding(input_ids)
+        return embeddings @ _basis_like(self.basis, embeddings).T
 
 
 class _UnitRMSNorm(nn.Module):
@@ -81,9 +87,9 @@ class _DynamicLlamaLayer(nn.Module):
         position_embeddings=None,
         **kwargs,
     ) -> torch.Tensor:
-        input_basis = self.basis_in.matrix()
-        attention_basis = self.basis_attention.matrix()
-        mlp_basis = self.basis_mlp.matrix()
+        input_basis = _basis_like(self.basis_in, hidden_states)
+        attention_basis = _basis_like(self.basis_attention, hidden_states)
+        mlp_basis = _basis_like(self.basis_mlp, hidden_states)
 
         normalized = _unit_rms_norm(hidden_states, self.input_epsilon)
         attn_params = {
@@ -130,7 +136,8 @@ class _DynamicLMHead(nn.Module):
         self.register_buffer("gamma", gamma.detach().clone())
 
     def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        weight = _input_fused_weight(self.head.weight, self.gamma, self.basis.matrix())
+        basis = _basis_like(self.basis, self.head.weight)
+        weight = _input_fused_weight(self.head.weight, self.gamma, basis)
         return functional.linear(hidden_states, weight, self.head.bias)
 
 
@@ -144,11 +151,9 @@ class CalibrationReport:
 def _prepare_student(model: nn.Module) -> tuple[nn.Module, tuple[LearnableOrthogonalRotation, ...]]:
     if getattr(model.config, "model_type", None) != "llama":
         raise ValueError("Calibration baseline supports only LLaMA models.")
-    if getattr(model.config, "tie_word_embeddings", False):
-        raise ValueError("Tied embedding/lm-head weights are unsupported.")
     hidden_size = model.config.hidden_size
-    device, dtype = model.model.embed_tokens.weight.device, model.model.embed_tokens.weight.dtype
-    initial = common_orthogonal_initializer(hidden_size, device=device, dtype=dtype)
+    device = model.model.embed_tokens.weight.device
+    initial = common_orthogonal_initializer(hidden_size, device=device, dtype=torch.float32)
     bases: list[LearnableOrthogonalRotation] = [
         LearnableOrthogonalRotation(hidden_size, initial=initial.clone())
         for _ in range(1 + 2 * len(model.model.layers))

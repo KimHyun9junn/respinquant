@@ -42,14 +42,20 @@ def approximate_residual_transition(
     dim = rotation_in.shape[0]
     if rotation_in.shape[1] != dim or not 0 <= rank <= dim:
         raise ValueError(f"Rank must be in [0, {dim}], got {rank}.")
+    output_dtype = rotation_in.dtype
+    # SVD and polar decomposition are offline operations.  Run them in FP32
+    # for BF16/FP16 checkpoints, then restore the runtime factor dtype.
+    if rotation_in.dtype in (torch.float16, torch.bfloat16):
+        rotation_in = rotation_in.float()
+        rotation_out = rotation_out.float()
     transition = rotation_in @ rotation_out.T
     identity = torch.eye(dim, device=transition.device, dtype=transition.dtype)
     deviation = transition - identity
     total_energy = torch.linalg.matrix_norm(deviation, ord="fro").square()
     if rank == 0:
         return ResidualApproximation(
-            basis=transition.new_empty((dim, 0)),
-            delta=transition.new_empty((0, 0)),
+            basis=transition.new_empty((dim, 0), dtype=output_dtype),
+            delta=transition.new_empty((0, 0), dtype=output_dtype),
             transition_error_fro=float(torch.linalg.matrix_norm(deviation, ord="fro")),
             retained_energy=0.0,
         )
@@ -60,8 +66,8 @@ def approximate_residual_transition(
     approximation = identity + basis @ delta @ basis.T
     retained_energy = singular_values[:rank].square().sum() / total_energy.clamp_min(1e-12)
     return ResidualApproximation(
-        basis=basis,
-        delta=delta,
+        basis=basis.to(dtype=output_dtype),
+        delta=delta.to(dtype=output_dtype),
         transition_error_fro=float(torch.linalg.matrix_norm(transition - approximation, ord="fro")),
         retained_energy=float(retained_energy),
     )
