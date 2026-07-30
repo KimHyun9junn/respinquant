@@ -27,3 +27,16 @@ def test_paper_rotations_start_at_common_hadamard_and_stay_orthogonal():
 def test_cosine_schedule_starts_at_peak_and_ends_at_zero():
     assert cosine_learning_rate(0, 100, 15.0) == 15.0
     assert cosine_learning_rate(100, 100, 15.0) == 0.0
+
+
+def test_cayley_optimizer_discards_non_skew_tangent_gradient():
+    state = PaperRotationState(8, device=torch.device("cpu"))
+    optimizer = CayleySGD(state.parameters(), lr=0.1)
+
+    # A symmetric perturbation is not a tangent direction on O(n), so it must
+    # not become optimizer state for a Cayley rotation.
+    loss = state.r1.coordinates.sum()
+    loss.backward()
+    optimizer.step()
+
+    torch.testing.assert_close(state.r1.coordinates, torch.zeros((8, 8)))

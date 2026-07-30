@@ -9,6 +9,10 @@ from ..llama import transform_llama_for_respinquant
 from .rotations import PaperRotationState
 
 
+def _per_head_rotation(rotation: torch.Tensor, head_count: int) -> torch.Tensor:
+    return torch.kron(torch.eye(head_count, device=rotation.device, dtype=rotation.dtype), rotation)
+
+
 @torch.no_grad()
 def transform_paper_llama(
     model: nn.Module, rotations: list[PaperRotationState], *, residual_rank: int
@@ -35,6 +39,8 @@ def transform_paper_llama(
     for layer, state in zip(transformed.model.layers, rotations, strict=True):
         r3 = state.r3.matrix().to(device=layer.self_attn.v_proj.weight.device,
                                    dtype=layer.self_attn.v_proj.weight.dtype)
-        layer.self_attn.v_proj.weight.copy_(r3 @ layer.self_attn.v_proj.weight)
-        layer.self_attn.o_proj.weight.copy_(layer.self_attn.o_proj.weight @ r3.T)
+        value_rotation = _per_head_rotation(r3, layer.self_attn.v_proj.out_features // r3.shape[0])
+        output_rotation = _per_head_rotation(r3, layer.self_attn.o_proj.in_features // r3.shape[0])
+        layer.self_attn.v_proj.weight.copy_(value_rotation @ layer.self_attn.v_proj.weight)
+        layer.self_attn.o_proj.weight.copy_(layer.self_attn.o_proj.weight @ output_rotation.T)
     return transformed
